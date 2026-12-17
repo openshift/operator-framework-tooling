@@ -741,6 +741,26 @@ func applyConfig(ctx context.Context, logger *logrus.Entry, org, repo, branch, d
 		}
 	}
 
+	// Remove upstream GitHub configuration before carry commits can add downstream files.
+	githubConfig, err := internal.RunCommand(logger, internal.WithDir(exec.CommandContext(ctx,
+		"git", "ls-tree", "HEAD", "--", ".github",
+	), dir))
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(githubConfig) != "" {
+		for _, args := range [][]string{
+			{"rm", "-r", "--", ".github"},
+			append(append([]string{"commit", "--message", "UPSTREAM: <drop>: remove upstream GitHub configuration"},
+				commitArgs...), "--", ".github"),
+		} {
+			cmd := internal.WithDir(exec.CommandContext(ctx, "git", args...), dir)
+			if _, err := internal.RunCommandPauseOnError(logger, cmd, opts.pauseOnCommandError); err != nil {
+				return err
+			}
+		}
+	}
+
 	manifests := []string{
 		"openshift/catalogd/manifests",
 		"openshift/catalogd/manifests.yaml",
@@ -902,19 +922,6 @@ func applyConfig(ctx context.Context, logger *logrus.Entry, org, repo, branch, d
 		internal.WithDir(exec.CommandContext(ctx,
 			"git", append(append([]string{"commit", "--message", "UPSTREAM: <drop>: go mod vendor"},
 				addFiles...), commitArgs...)...,
-		), dir),
-		internal.WithEnv(internal.WithDir(exec.CommandContext(ctx,
-			"rm", "-rf", ".github",
-		), dir), os.Environ()...),
-		internal.WithDir(exec.CommandContext(ctx,
-			"git", "add", "--force",
-			".github",
-		), dir),
-		internal.WithDir(exec.CommandContext(ctx,
-			"git", append([]string{"commit",
-				".github",
-				"--message", "UPSTREAM: <drop>: remove upstream GitHub configuration"},
-				commitArgs...)...,
 		), dir),
 	}
 

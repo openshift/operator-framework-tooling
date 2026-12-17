@@ -19,6 +19,7 @@ import (
 	"github.com/openshift/operator-framework-tooling/pkg/flags"
 	"github.com/openshift/operator-framework-tooling/pkg/internal"
 	"github.com/sirupsen/logrus"
+	mod "golang.org/x/mod/module"
 	"sigs.k8s.io/prow/cmd/generic-autobumper/bumper"
 	"sigs.k8s.io/prow/pkg/config/secret"
 	"sigs.k8s.io/prow/pkg/labels"
@@ -280,7 +281,18 @@ func getTagOrCommit(ctx context.Context, repo string, dir string, opts Options, 
 	rawInfo, err := internal.RunCommand(logger, internal.WithDir(exec.CommandContext(ctx,
 		"go", "list", "-json", "-m", module), dir))
 	if err != nil {
-		return "", fmt.Errorf("failed to determine dependent version for module %s: %w", module, err)
+		// Go module paths for major versions >= 2 carry a /vN suffix; try those paths.
+		for major := 2; major <= 9; major++ {
+			suffixed := fmt.Sprintf("%s/v%d", module, major)
+			if rawInfo, err = internal.RunCommand(logger, internal.WithDir(exec.CommandContext(ctx,
+				"go", "list", "-json", "-m", suffixed), dir)); err == nil {
+				module = suffixed
+				break
+			}
+		}
+		if err != nil {
+			return "", fmt.Errorf("failed to determine dependent version for module %s: %w", module, err)
+		}
 	}
 	var info struct {
 		Version string `json:"Version"`
@@ -294,18 +306,14 @@ func getTagOrCommit(ctx context.Context, repo string, dir string, opts Options, 
 	if err != nil {
 		return "", err
 	}
-	// If this does not have a Prerelease, then we just return the version string
-	pre := v.Prerelease()
-	if pre == "" {
-		return info.Version, nil
+	// A pseudo-version is synthetic (no git ref exists for it): its pre-release
+	// ends in the commit SHA to fetch. Any other version, including real
+	// pre-release tags such as v2.0.0-alpha-3, is fetchable as-is.
+	if mod.IsPseudoVersion(info.Version) {
+		pre := v.Prerelease()
+		return pre[strings.LastIndex(pre, "-")+1:], nil
 	}
-	// It's a pre-release version, which we assume is in DATE-COMMIT format
-	pres := strings.Split(pre, "-")
-	if len(pres) != 2 {
-		return "", fmt.Errorf("Bad prerelease: %q", info.Version)
-	}
-	// Return the second component, which is a commit SHA
-	return pres[1], nil
+	return info.Version, nil
 }
 
 func calculateRepoRefs(ctx context.Context, logger *logrus.Entry, opts Options) (map[string]string, error) {
